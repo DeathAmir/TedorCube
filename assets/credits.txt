@@ -1,0 +1,2 @@
+TedorBox C# rewrite.
+Base voxel assets are derived from the upstream repository asset bundle and remain subject to the notices in THIRD_PARTY_LICENSES.txt.

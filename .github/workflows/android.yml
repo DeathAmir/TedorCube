@@ -1,0 +1,82 @@
+name: Build TedorBox Android
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  android:
+    name: Android APK + AAB
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '9.0.x'
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: '17'
+
+      - name: Install Android workload
+        run: dotnet workload install android
+
+      - name: Build TedorBox.pk
+        run: dotnet run --project tools/TedorBox.Packer/TedorBox.Packer.csproj -c Release -- assets dist/TedorBox.pk
+
+      - name: Prepare signing key
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tedorbox.keystore"
+            echo "ANDROID_STORE_PASS=$STORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -noprompt \
+              -keystore "$RUNNER_TEMP/tedorbox.keystore" \
+              -alias tedorbox -keyalg RSA -keysize 4096 -validity 10000 \
+              -dname "CN=TedorBox Development,O=TedorBox" \
+              -storepass tedorbox-dev -keypass tedorbox-dev
+            echo "ANDROID_STORE_PASS=tedorbox-dev" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=tedorbox" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=tedorbox-dev" >> "$GITHUB_ENV"
+          fi
+
+      - name: Publish signed packages
+        run: |
+          dotnet publish src/TedorBox.Android/TedorBox.Android.csproj \
+            -c Release -f net9.0-android -o artifacts/android \
+            /p:AndroidKeyStore=true \
+            /p:AndroidSigningKeyStore="$RUNNER_TEMP/tedorbox.keystore" \
+            /p:AndroidSigningStorePass="$ANDROID_STORE_PASS" \
+            /p:AndroidSigningKeyAlias="$ANDROID_KEY_ALIAS" \
+            /p:AndroidSigningKeyPass="$ANDROID_KEY_PASS"
+
+      - name: Collect APK/AAB and checksums
+        shell: bash
+        run: |
+          mkdir -p artifacts/final
+          find artifacts/android -type f \( -name '*.apk' -o -name '*.aab' \) -exec cp {} artifacts/final/ \;
+          test -n "$(find artifacts/final -type f \( -name '*.apk' -o -name '*.aab' \) -print -quit)"
+          cd artifacts/final
+          sha256sum * > TedorBox-android.sha256
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TedorBox-android
+          path: artifacts/final/
+          if-no-files-found: error

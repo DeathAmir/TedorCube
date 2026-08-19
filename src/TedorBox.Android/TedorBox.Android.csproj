@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>21</SupportedOSPlatformVersion>
+    <ApplicationId>com.tedorbox.client</ApplicationId>
+    <ApplicationVersion>1</ApplicationVersion>
+    <ApplicationDisplayVersion>1.0.0</ApplicationDisplayVersion>
+    <AssemblyName>TedorBox</AssemblyName>
+    <RootNamespace>TedorBox.Android</RootNamespace>
+    <MonoGamePlatform>Android</MonoGamePlatform>
+    <AndroidPackageFormats>apk;aab</AndroidPackageFormats>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../TedorBox.Core/TedorBox.Core.csproj" />
+    <PackageReference Include="MonoGame.Framework.Android" Version="3.8.5" />
+    <AndroidAsset Include="../../dist/TedorBox.pk" Link="TedorBox.pk" Condition="Exists('../../dist/TedorBox.pk')" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>TedorBox.Packer</AssemblyName>
+    <RootNamespace>TedorBox.Packer</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/TedorBox.Pack/TedorBox.Pack.csproj" />
+  </ItemGroup>
+</Project>
