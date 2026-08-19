@@ -1,0 +1,30 @@
+name: TedorBox source audit
+
+on:
+  push:
+    branches: [master, "agent/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.316
+      - name: Ensure runtime branding is TedorBox
+        run: |
+          ! grep -R -n -E 'ClassicalSharp|ClassiCube' src tools README.md docs --exclude='PORTING.md'
+      - name: Build platform-neutral projects
+        run: |
+          dotnet build src/TedorBox.Pack/TedorBox.Pack.csproj -c Release
+          dotnet build src/TedorBox.Core/TedorBox.Core.csproj -c Release
+          dotnet build src/TedorBox.Desktop/TedorBox.Desktop.csproj -c Release
+      - name: Round-trip asset pack
+        run: |
+          dotnet run --project tools/TedorBox.Packer --configuration Release -- assets dist/TedorBox.pk
+          test -s dist/TedorBox.pk

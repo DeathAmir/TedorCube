@@ -1,0 +1,164 @@
+name: Build TedorBox
+
+on:
+  push:
+    branches: [master, "agent/**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            rid: win-x64
+            artifact: TedorBox-windows-x64
+          - name: Linux x64
+            os: ubuntu-latest
+            rid: linux-x64
+            artifact: TedorBox-linux-x64
+          - name: macOS arm64
+            os: macos-latest
+            rid: osx-arm64
+            artifact: TedorBox-macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.316
+      - name: Build TedorBox.pk
+        shell: bash
+        run: dotnet run --project tools/TedorBox.Packer --configuration Release -- assets dist/TedorBox.pk
+      - name: Publish desktop
+        shell: bash
+        run: dotnet publish src/TedorBox.Desktop/TedorBox.Desktop.csproj -c Release -r ${{ matrix.rid }} --self-contained true -o artifacts/publish /p:PublishReadyToRun=false /p:DebugType=None /p:DebugSymbols=false
+      - name: UPX Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install upx -y --no-progress
+          upx --best --lzma artifacts/publish/TedorBox.exe
+      - name: UPX Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -L --fail -o /tmp/upx.tar.xz https://github.com/upx/upx/releases/download/v5.2.0/upx-5.2.0-amd64_linux.tar.xz
+          echo "3db5d3294707439db97866feab8d75d800f028f48481a40547411824da4288a1  /tmp/upx.tar.xz" | sha256sum -c -
+          tar -C /tmp -xf /tmp/upx.tar.xz
+          /tmp/upx-5.2.0-amd64_linux/upx --best --lzma artifacts/publish/TedorBox
+      - name: UPX macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew install upx || true
+          upx --best artifacts/publish/TedorBox || true
+      - name: Sign Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:PFX_BASE64)) {
+            $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=TedorBox Development" -CertStoreLocation Cert:\CurrentUser\My
+            Set-AuthenticodeSignature -FilePath artifacts/publish/TedorBox.exe -Certificate $cert -HashAlgorithm SHA256 | Format-List
+          } else {
+            [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\tedorbox.pfx", [Convert]::FromBase64String($env:PFX_BASE64))
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe was not found" }
+            & $signtool.FullName sign /fd SHA256 /f "$env:RUNNER_TEMP\tedorbox.pfx" /p "$env:PFX_PASSWORD" artifacts/publish/TedorBox.exe
+          }
+      - name: Ad-hoc sign macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: codesign --force --deep --sign - artifacts/publish/TedorBox
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path artifacts/publish/* -DestinationPath artifacts/${{ matrix.artifact }}.zip -Force
+      - name: Package Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: tar -C artifacts/publish -czf artifacts/${{ matrix.artifact }}.tar.gz .
+      - name: Checksums
+        shell: bash
+        run: |
+          cd artifacts
+          if [ -f "${{ matrix.artifact }}.zip" ]; then
+            sha256sum "${{ matrix.artifact }}.zip" > "${{ matrix.artifact }}.sha256"
+          else
+            shasum -a 256 "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.sha256"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: artifacts/${{ matrix.artifact }}.*
+          if-no-files-found: error
+
+  android:
+    name: Android APK + AAB
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.316
+      - uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - name: Install Android workload
+        run: dotnet workload install android
+      - name: Build TedorBox.pk
+        run: dotnet run --project tools/TedorBox.Packer --configuration Release -- assets dist/TedorBox.pk
+      - name: Prepare Android signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/tedorbox.keystore"
+            echo "ANDROID_STORE_PASS=$STORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=$KEY_PASS" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -noprompt -keystore "$RUNNER_TEMP/tedorbox.keystore" -alias tedorbox -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=TedorBox Development,O=TedorBox" -storepass tedorbox-dev -keypass tedorbox-dev
+            echo "ANDROID_STORE_PASS=tedorbox-dev" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=tedorbox" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASS=tedorbox-dev" >> "$GITHUB_ENV"
+          fi
+      - name: Publish signed Android packages
+        run: |
+          dotnet publish src/TedorBox.Android/TedorBox.Android.csproj -c Release -f net9.0-android -o artifacts/android \
+            /p:AndroidKeyStore=true \
+            /p:AndroidSigningKeyStore="$RUNNER_TEMP/tedorbox.keystore" \
+            /p:AndroidSigningStorePass="$ANDROID_STORE_PASS" \
+            /p:AndroidSigningKeyAlias="$ANDROID_KEY_ALIAS" \
+            /p:AndroidSigningKeyPass="$ANDROID_KEY_PASS"
+      - name: Collect packages and checksums
+        run: |
+          mkdir -p artifacts/final
+          find artifacts/android -type f \( -name '*.apk' -o -name '*.aab' \) -exec cp {} artifacts/final/ \;
+          test -n "$(find artifacts/final -type f \( -name '*.apk' -o -name '*.aab' \) -print -quit)"
+          cd artifacts/final
+          sha256sum * > TedorBox-android.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TedorBox-android
+          path: artifacts/final/
+          if-no-files-found: error
